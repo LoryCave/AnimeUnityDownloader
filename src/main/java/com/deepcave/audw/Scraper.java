@@ -6,10 +6,11 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.function.BooleanSupplier;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 import org.jsoup.Connection;
 import org.jsoup.Jsoup;
@@ -19,7 +20,9 @@ import org.jsoup.select.Elements;
 
 import com.deepcave.audw.models.Episode;
 import com.deepcave.audw.models.Record;
+import com.deepcave.audw.models.SearchData;
 import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 public class Scraper {
@@ -46,16 +49,19 @@ public class Scraper {
     }
 
     public List<Record> searchAnime(String key) {
-        String baseurl = getBaseUrl() + "/archivio?title=";
+        String baseurl = getBaseUrl() + "/archive?query=";
 
         try {
             Connection req = Jsoup.connect(baseurl+ key);
             Document doc = req.get();
 
-            Elements elements = doc.select("archivio");
-            String records = elements.getFirst().attr("records");
+            Elements elements = doc.select("div[id*=app]");
+            String records = elements.getFirst().attr("data-page");
 
-            return mapper.readValue(records, new TypeReference<>() { });
+            JsonNode animes = mapper.readTree(records).path("props").path("animes");
+            SearchData searchData = mapper.treeToValue(animes, SearchData.class);
+
+            return searchData.getData();
         } catch (IOException e) {
             throw new RuntimeException(e);
         }
@@ -68,13 +74,67 @@ public class Scraper {
             Connection req = Jsoup.connect(baseurl);
             Document doc = req.get();
 
-            Elements video_player = doc.select("video-player");
-            String ep = video_player.attr("episodes");
-
-           return mapper.readValue(ep, new TypeReference<>() { });
+            return extractEpisodes(doc, getBaseUrl());
         } catch(IOException e) {
             throw new RuntimeException(e);
         }
+    }
+
+    static List<Episode> extractEpisodes(Document doc, String baseUrl) throws IOException {
+        Element app = doc.selectFirst("#app[data-page]");
+        if (app == null) {
+            throw new IOException("Dati della pagina anime non trovati");
+        }
+
+        JsonNode pageData = mapper.readTree(app.attr("data-page"));
+        if (pageData == null) {
+            throw new IOException("Dati della pagina anime non validi");
+        }
+        JsonNode props = pageData.path("props");
+        JsonNode loadedEpisodes = props.path("loadedEpisodes");
+        JsonNode episodes = loadedEpisodes.path("episodes");
+        JsonNode total = loadedEpisodes.path("total");
+        if (!episodes.isArray() || !total.isIntegralNumber() || !total.canConvertToInt()
+                || total.intValue() < 0) {
+            throw new IOException("Elenco episodi non valido nella pagina anime");
+        }
+        List<Episode> result = new ArrayList<>();
+        if (episodes.size() == total.intValue()) {
+            return mapper.readValue(episodes.traverse(mapper), new TypeReference<List<Episode>>() { });
+        }
+
+        JsonNode animeId = props.path("anime").path("id");
+        JsonNode offset = loadedEpisodes.path("offset");
+        JsonNode tabSize = loadedEpisodes.path("tab_size");
+        if (!animeId.isIntegralNumber() || !animeId.canConvertToInt() || animeId.intValue() <= 0
+                || !offset.isIntegralNumber() || !offset.canConvertToInt() || offset.intValue() < 0
+                || !tabSize.isIntegralNumber() || !tabSize.canConvertToInt() || tabSize.intValue() <= 0) {
+            throw new IOException("Metadati di paginazione degli episodi non validi");
+        }
+
+        int start = offset.intValue();
+        while (result.size() < total.intValue()) {
+            String response = Jsoup.connect(baseUrl + "/api/anime/" + animeId.intValue() + "/episodes")
+                    .data("start", Integer.toString(start))
+                    .ignoreContentType(true)
+                    .execute().body();
+            JsonNode page = mapper.readTree(response);
+            if (page == null) {
+                throw new IOException("Risposta vuota durante il recupero degli episodi");
+            }
+            JsonNode pageEpisodes = page.path("episodes");
+            if (!pageEpisodes.isArray() || pageEpisodes.isEmpty()
+                    || !page.path("start").isIntegralNumber() || page.path("start").asLong() != start
+                    || !page.path("total").isIntegralNumber() || page.path("total").asLong() != total.intValue()) {
+                throw new IOException("Risposta non valida durante il recupero degli episodi");
+            }
+            result.addAll(mapper.readValue(pageEpisodes.traverse(mapper), new TypeReference<List<Episode>>() { }));
+            if (result.size() > total.intValue() || start > Integer.MAX_VALUE - tabSize.intValue()) {
+                throw new IOException("Paginazione degli episodi non valida");
+            }
+            start += tabSize.intValue();
+        }
+        return result;
     }
 
     public void downloadAllAnime(String anime, DownloadCallback callback, BooleanSupplier isCancelled) {
@@ -97,38 +157,42 @@ public class Scraper {
                 if (isCancelled.getAsBoolean()) break;
                 Episode episode = episodes.get(i);
 
-                Connection ep_cnn = Jsoup.connect(baseurl+ "/"+ episode.getId().toString());
-                Document ep_doc = ep_cnn.get();
-
-                Elements ep_video_player = ep_doc.select("video-player");
-                String embed_url = ep_video_player.attr("embed_url");
-
-                Connection embed_conn = Jsoup.connect(embed_url);
-                Document embed = embed_conn.get();
-
-                Elements script = embed.getElementsByTag("script");
-                String scriptContent = "";
-                for (int j = 0; j < script.size(); j++) {
-                    try {
-                        Element scripttemp = script.get(j);
-                        if (scripttemp.dataNodes().getFirst().getWholeData().trim().contains("window.downloadUrl")) {
-                            scriptContent = scripttemp.dataNodes().getFirst().getWholeData().trim();
-                            break;
-                        }
-                    } catch (Exception e) { }
+                Integer videoId = null;
+                String videoLanguage = null;
+                if (episode.getVideos() != null) {
+                    Episode.Video video = episode.getVideos().stream()
+                            .filter(v -> v != null && v.getId() != null)
+                            .findFirst()
+                            .orElse(null);
+                    if (video != null) {
+                        videoId = video.getId();
+                        videoLanguage = video.getLanguage();
+                    }
+                }
+                if (videoId == null) {
+                    System.err.println("Video ID not found for episode " + (i + 1));
+                    continue;
                 }
 
-                Pattern urlPattern = Pattern.compile("window\\.downloadUrl\\s*=\\s*'([^']+)'");
-                Matcher matcher = urlPattern.matcher(scriptContent);
-                if (!matcher.find()) {
+                Document ep_doc = Jsoup.connect(baseurl + "/" + videoId).get();
+                Element app = ep_doc.selectFirst("#app[data-page]");
+                if (app != null) {
+                    JsonNode pageData = mapper.readTree(app.attr("data-page"));
+                    JsonNode video = pageData.path("props").path("video");
+                    if (video.path("id").isIntegralNumber()) {
+                        videoId = video.path("id").intValue();
+                        videoLanguage = video.path("language").asText(null);
+                    }
+                }
+
+                String dw_url = resolveDownloadUrl(videoId, videoLanguage);
+                if (dw_url == null) {
                     System.err.println("Download URL not found for episode " + (i + 1));
                     continue;
                 }
-                String dw_url = matcher.group(1);
 
-                Pattern filenamePattern = Pattern.compile("[?&]filename=([^&]+)");
-                Matcher filenameMatcher = filenamePattern.matcher(dw_url);
-                String filename = filenameMatcher.find() ? filenameMatcher.group(1) : "episode_" + (i + 1) + ".mp4";
+                String filename = getFilename(dw_url);
+                if (filename == null) filename = "episode_" + (i + 1) + ".mp4";
 
                 File outputFile = new File(animeFolder, filename);
                 if (outputFile.exists()) {
@@ -181,5 +245,66 @@ public class Scraper {
                 throw new RuntimeException(e);
             }
         }
+    }
+
+    static String resolveDownloadUrl(int videoId, String language) throws IOException {
+        String response = Jsoup.connect(getStaticBaseUrl() + "/api/episodes/" + videoId + "/downloads")
+                .ignoreContentType(true)
+                .execute()
+                .body();
+        JsonNode downloads = mapper.readTree(response);
+        if (downloads == null || !downloads.isArray() || downloads.isEmpty()) {
+            return null;
+        }
+
+        JsonNode download = null;
+        if (language != null) {
+            for (JsonNode item : downloads) {
+                if (language.equalsIgnoreCase(item.path("language").asText())) {
+                    download = item;
+                    break;
+                }
+            }
+        }
+        if (download == null) download = downloads.get(0);
+
+        JsonNode renditions = download.path("renditions");
+        if (!renditions.isArray() || renditions.isEmpty()) {
+            return null;
+        }
+        int quality = -1;
+        for (JsonNode rendition : renditions) {
+            if (rendition.path("quality").isIntegralNumber()) {
+                quality = Math.max(quality, rendition.path("quality").intValue());
+            }
+        }
+        if (quality <= 0) return null;
+
+        URL route = new URL(getStaticBaseUrl() + "/episode-videos/" + videoId + "/download?quality=" + quality);
+        HttpURLConnection connection = (HttpURLConnection) route.openConnection();
+        connection.setInstanceFollowRedirects(false);
+        connection.setRequestMethod("GET");
+        int status = connection.getResponseCode();
+        if (status < 300 || status >= 400) return null;
+
+        String location = connection.getHeaderField("Location");
+        if (location == null || location.isBlank()) return null;
+        return location.startsWith("http") ? location : new URL(route, location).toString();
+    }
+
+    private static String getStaticBaseUrl() {
+        return AppSettings.getDownloadUrl().replaceFirst("/+$", "");
+    }
+
+    static String getFilename(String downloadUrl) {
+        int queryIndex = downloadUrl.indexOf('?');
+        if (queryIndex < 0) return null;
+        for (String parameter : downloadUrl.substring(queryIndex + 1).split("&")) {
+            int separator = parameter.indexOf('=');
+            if (separator > 0 && "filename".equals(parameter.substring(0, separator))) {
+                return URLDecoder.decode(parameter.substring(separator + 1), StandardCharsets.UTF_8);
+            }
+        }
+        return null;
     }
 }

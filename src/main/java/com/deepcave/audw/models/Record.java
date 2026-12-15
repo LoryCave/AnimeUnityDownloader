@@ -10,15 +10,12 @@ import lombok.Setter;
 public class Record {
     private Integer id;
     private String title;
-    private String imageurl;
+    private ImagesData images;
     private String plot;
-    private String date;
-    private Integer episodes_count;
-    private Integer episodes_length;
-    private String status;
+    private Integer year;
+    private Integer total_episodes;
     private String type;
-    private String title_eng;
-    private String cover;
+    private String title_ja;
     private String title_it;
     private String slug;
 }

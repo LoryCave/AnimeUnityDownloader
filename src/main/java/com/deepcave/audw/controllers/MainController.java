@@ -53,7 +53,7 @@ public class MainController {
             @Override
             protected void updateItem(Record item, boolean empty) {
                 super.updateItem(item, empty);
-                setText(empty || item == null ? null : item.getTitle_eng());
+                setText(empty || item == null ? null : item.getTitle_ja());
             }
         });
         applySettings();
@@ -90,15 +90,15 @@ public class MainController {
         Record selected = sideList.getSelectionModel().getSelectedItem();
 
         if (selected != null) {
-            titleLabel.setText(selected.getTitle_eng());
-            typeLabel.setText(selected.getType()+ " • "+ selected.getEpisodes_count()+ " episodi");
+            titleLabel.setText(selected.getTitle_ja());
+            typeLabel.setText(selected.getType().toUpperCase()+ " • "+ selected.getTotal_episodes()+ " episodi");
             plotLabel.setText(selected.getPlot());
 
-            selAnimeCover.setImage(new Image(selected.getImageurl(), true));
+            selAnimeCover.setImage(new Image(selected.getImages().getPoster(), true));
 
             downloadButton.setDisable(false);
 
-            if(selected.getEpisodes_count() > 1) 
+            if(selected.getTotal_episodes() > 1) 
                 episodesButton.setDisable(false);
             else
                 episodesButton.setDisable(true);
