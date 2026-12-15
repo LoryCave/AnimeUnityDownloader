@@ -185,7 +185,10 @@ public class Scraper {
                     }
                 }
 
-                String dw_url = resolveDownloadUrl(videoId, videoLanguage);
+                if (episode.getId() == null || episode.getId() <= 0) {
+                    throw new IOException("ID episodio non valido per l'episodio " + episode.getNumber());
+                }
+                String dw_url = resolveDownloadUrl(getBaseUrl(), episode.getId(), videoLanguage);
                 if (dw_url == null) {
                     System.err.println("Download URL not found for episode " + (i + 1));
                     continue;
@@ -247,8 +250,8 @@ public class Scraper {
         }
     }
 
-    static String resolveDownloadUrl(int videoId, String language) throws IOException {
-        String response = Jsoup.connect(getStaticBaseUrl() + "/api/episodes/" + videoId + "/downloads")
+    static String resolveDownloadUrl(String baseUrl, int episodeId, String language) throws IOException {
+        String response = Jsoup.connect(baseUrl + "/api/episodes/" + episodeId + "/downloads")
                 .ignoreContentType(true)
                 .execute()
                 .body();
@@ -268,6 +271,10 @@ public class Scraper {
         }
         if (download == null) download = downloads.get(0);
 
+        JsonNode videoId = download.path("id");
+        if (!videoId.isIntegralNumber() || !videoId.canConvertToInt() || videoId.intValue() <= 0) {
+            throw new IOException("ID video non valido nei download dell'episodio " + episodeId);
+        }
         JsonNode renditions = download.path("renditions");
         if (!renditions.isArray() || renditions.isEmpty()) {
             return null;
@@ -280,20 +287,20 @@ public class Scraper {
         }
         if (quality <= 0) return null;
 
-        URL route = new URL(getStaticBaseUrl() + "/episode-videos/" + videoId + "/download?quality=" + quality);
+        URL route = new URL(baseUrl + "/episode-videos/" + videoId.intValue() + "/download?quality=" + quality);
         HttpURLConnection connection = (HttpURLConnection) route.openConnection();
-        connection.setInstanceFollowRedirects(false);
-        connection.setRequestMethod("GET");
-        int status = connection.getResponseCode();
-        if (status < 300 || status >= 400) return null;
+        try {
+            connection.setInstanceFollowRedirects(false);
+            connection.setRequestMethod("GET");
+            int status = connection.getResponseCode();
+            if (status < 300 || status >= 400) return null;
 
-        String location = connection.getHeaderField("Location");
-        if (location == null || location.isBlank()) return null;
-        return location.startsWith("http") ? location : new URL(route, location).toString();
-    }
-
-    private static String getStaticBaseUrl() {
-        return AppSettings.getDownloadUrl().replaceFirst("/+$", "");
+            String location = connection.getHeaderField("Location");
+            if (location == null || location.isBlank()) return null;
+            return location.startsWith("http") ? location : new URL(route, location).toString();
+        } finally {
+            connection.disconnect();
+        }
     }
 
     static String getFilename(String downloadUrl) {

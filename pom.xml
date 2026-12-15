@@ -6,7 +6,7 @@
 
     <groupId>com.deepcave</groupId>
     <artifactId>audw</artifactId>
-    <version>1.1.0</version>
+    <version>2.0</version>
     <name>audw</name>
 
     <properties>

@@ -8,6 +8,7 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
 
 import com.sun.net.httpserver.HttpServer;
 import org.jsoup.Jsoup;
@@ -17,6 +18,64 @@ import org.junit.jupiter.api.Test;
 import com.deepcave.audw.models.Episode;
 
 class ScraperTest {
+    @Test
+    void resolvesDownloadsByEpisodeIdAndSelectedVideoLanguage() throws IOException {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        AtomicReference<String> requestedRoute = new AtomicReference<>();
+        server.createContext("/api/episodes/89280/downloads", exchange -> {
+            byte[] body = ("[{\"id\":110382,\"language\":\"jpn\",\"renditions\":[{\"quality\":720}]},"
+                    + "{\"id\":110798,\"language\":\"ita\",\"renditions\":["
+                    + "{\"quality\":480},{\"quality\":1080},{\"quality\":720}]}]")
+                    .getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.createContext("/episode-videos/", exchange -> {
+            requestedRoute.set(exchange.getRequestURI().toString());
+            exchange.getResponseHeaders().add("Location", "/media/episode.mp4?filename=episode.mp4");
+            exchange.sendResponseHeaders(302, -1);
+            exchange.close();
+        });
+        server.start();
+        try {
+            String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
+            assertEquals(baseUrl + "/media/episode.mp4?filename=episode.mp4",
+                    Scraper.resolveDownloadUrl(baseUrl, 89280, "ITA"));
+            assertEquals("/episode-videos/110798/download?quality=1080", requestedRoute.get());
+
+            assertEquals(baseUrl + "/media/episode.mp4?filename=episode.mp4",
+                    Scraper.resolveDownloadUrl(baseUrl, 89280, null));
+            assertEquals("/episode-videos/110382/download?quality=720", requestedRoute.get());
+
+            Scraper.resolveDownloadUrl(baseUrl, 89280, "eng");
+            assertEquals("/episode-videos/110382/download?quality=720", requestedRoute.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void rejectsDownloadMetadataWithoutVideoId() throws IOException {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/api/episodes/89280/downloads", exchange -> {
+            byte[] body = "[{\"language\":\"ita\",\"renditions\":[{\"quality\":1080}]}]"
+                    .getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.start();
+        try {
+            String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
+            IOException error = assertThrows(IOException.class,
+                    () -> Scraper.resolveDownloadUrl(baseUrl, 89280, "ita"));
+            assertTrue(error.getMessage().contains("ID video"));
+        } finally {
+            server.stop(0);
+        }
+    }
+
     @Test
     void extractsEpisodesFromEncodedPageData() throws IOException {
         StringBuilder json = new StringBuilder("{\"props\":{\"loadedEpisodes\":{\"episodes\":[");

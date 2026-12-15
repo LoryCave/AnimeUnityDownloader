@@ -32,6 +32,7 @@ Un'applicazione desktop per scaricare episodi di anime da AnimeUnity.
    ```
 
 ## Note Importanti
+- I download vengono recuperati tramite l'ID dell'episodio; il link usa l'ID del video nella lingua selezionata e la massima qualita disponibile.
 - L'applicazione è stata creata a scopo educativo e di intrattenimento
 - Assicurati di rispettare i termini di servizio di AnimeUnity
 - Non salvare contenuti in violazione ai diritti d'autore senza autorizzazione
