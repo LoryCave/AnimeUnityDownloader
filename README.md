@@ -54,5 +54,5 @@ Per domande o segnalazioni di bug apri un issue nel repository.
 
 ---
 
-**Versione**: 1.0.1
-**Ultimo aggiornamento**: 2026-10-27
+**Versione**: 2.0
+**Ultimo aggiornamento**: 2026-12-15
